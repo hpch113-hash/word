@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>실시간 워드클라우드 - 발표 화면</title>
+
+  <!-- 기존 공통 스타일시트 연결 -->
+  <link rel="stylesheet" href="style.css">
+
+  <!-- 발표 화면 전용 레이아웃 스타일 (단어 겹침 방지 배치 및 흰색 워드클라우드 카드) -->
+  <style>
+    /* 넓은 화면에서도 여백을 확보하고 상단 정렬이 자연스럽도록 조정 */
+    body.present-body {
+      align-items: flex-start;
+      padding-top: 28px;
+      padding-bottom: 48px;
+    }
+
+    /* 상단 헤더 레이아웃 */
+    .header-left {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .code-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .join-guide {
+      font-size: 0.95rem;
+      color: #cbd5e1;
+    }
+
+    .stats-text {
+      font-size: 1rem;
+      font-weight: 600;
+      color: #a5b4fc;
+    }
+
+    /* 우측 상단 버튼 툴바 (이미지 저장 시 이 영역을 숨김) */
+    .toolbar-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .btn-sm {
+      width: auto;
+      padding: 10px 16px;
+      font-size: 0.9rem;
+    }
+
+    .btn-secondary {
+      background-color: #334155;
+      color: #f8fafc;
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background-color: #475569;
+    }
+
+    .btn-danger {
+      background-color: #dc2626;
+      color: #ffffff;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background-color: #b91c1c;
+    }
+
+    /* 요구사항: 흰색 배경 카드(.cloud), 단어가 많아지면 세로 높이 자동 확장 */
+    .cloud {
+      position: relative;
+      width: 100%;
+      min-height: 460px;
+      background-color: #ffffff;
+      color: #0f172a;
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: inset 0 0 0 1px #e2e8f0;
+    }
+
+    /* 워드클라우드 각 단어 요소 */
+    .cloud-word {
+      position: absolute;
+      white-space: nowrap; /* 단어가 줄바꿈되지 않도록 고정 */
+      font-weight: 700;
+      line-height: 1.15;
+      user-select: none;
+      cursor: default;
+      transition: transform 0.15s ease;
+    }
+
+    .cloud-word:hover {
+      transform: scale(1.06);
+      z-index: 10;
+    }
+
+    .cloud-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      color: #64748b;
+      font-size: 1.1rem;
+      text-align: center;
+      padding: 20px;
+    }
+
+    /* 잘못된 접근 안내 카드 */
+    .error-card {
+      max-width: 480px;
+      margin: 40px auto;
+    }
+  </style>
+</head>
+<body class="present-body">
+
+  <!-- 잘못된 코드/접근 시 보여줄 안내 카드 -->
+  <main id="invalid-view" class="container error-card" style="display: none;">
+    <div class="card text-center">
+      <h1>유효하지 않은 세션 코드</h1>
+      <p class="subtitle">
+        주소창에 올바른 4자리 참여 코드(?code=1234)가 없습니다.<br>
+        강사 홈 화면에서 새 세션을 먼저 만들어 주세요.
+      </p>
+      <a href="index.html" class="btn btn-primary" style="text-decoration: none;">
+        강사 홈으로 이동
+      </a>
+    </div>
+  </main>
+
+  <!-- 정상 발표 화면 전체 캡처 대상 영역 -->
+  <main id="capture-target" class="container-wide" style="display: none;">
+    <section class="card" style="padding: 24px;">
+      <!-- 1. 상단 헤더 영역 -->
+      <header class="present-header">
+        <div class="header-left">
+          <div class="code-row">
+            <span class="join-guide">참여 코드</span>
+            <span id="room-code-display" class="room-code-badge">----</span>
+          </div>
+          <div id="stats-display" class="stats-text">제출 0건 · 단어 0개</div>
+        </div>
+
+        <!-- 우측 상단 버튼 툴바 -->
+        <div id="action-toolbar" class="toolbar-actions">
+          <button type="button" id="save-img-btn" class="btn btn-primary btn-sm" onclick="saveAsImage()">
+            이미지 저장
+          </button>
+          <button type="button" id="reset-btn" class="btn btn-danger btn-sm" onclick="resetResponses()">
+            초기화
+          </button>
+        </div>
+      </header>
+
+      <!-- 2. 실시간 워드클라우드 영역 (.cloud, 흰색 배경 카드) -->
+      <div id="word-cloud" class="cloud">
+        <div class="cloud-empty">
+          아직 제출된 단어가 없습니다.<br>
+          학생들에게 4자리 코드를 안내해 주세요!
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==========================================
+       외부 라이브러리 및 Firebase 설정 불러오기
+       ========================================== -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+  <script src="firebase-config.js"></script>
+
+  <script>
+    // URL 쿼리 스트링에서 ?code=XXXX 추출
+    const urlParams = new URLSearchParams(window.location.search);
+    const roomCode = (urlParams.get('code') || '').trim();
+
+    const invalidView = document.getElementById('invalid-view');
+    const captureTarget = document.getElementById('capture-target');
+    const roomCodeDisplay = document.getElementById('room-code-display');
+    const statsDisplay = document.getElementById('stats-display');
+    const cloudEl = document.getElementById('word-cloud');
+    const toolbarEl = document.getElementById('action-toolbar');
+
+    // 워드클라우드 글자 색상 팔레트 (흰색 배경 위에서 가독성이 높은 색상들)
+    const WORD_COLORS = [
+      '#4f46e5', '#0284c7', '#0d9488', '#d97706',
+      '#db2777', '#7c3aed', '#2563eb', '#059669'
+    ];
+
+    // 유효한 4자리 숫자인지 검증
+    if (!/^\d{4}$/.test(roomCode)) {
+      invalidView.style.display = 'block';
+    } else {
+      initializePresentation(roomCode);
+    }
+
+    // 방 존재 여부 확인 및 실시간 리스너 연결
+    async function initializePresentation(code) {
+      try {
+        const roomSnap = await db.ref('rooms/' + code).once('value');
+        if (!roomSnap.exists()) {
+          invalidView.style.display = 'block';
+          return;
+        }
+
+        captureTarget.style.display = 'block';
+        roomCodeDisplay.textContent = code;
+
+        // rooms/{코드}/responses 실시간 구독(.on("value", ...))
+        db.ref(`rooms/${code}/responses`).on('value', (snapshot) => {
+          const data = snapshot.val();
+          renderFromSnapshot(data);
+        });
+
+        // 창 크기 변경 시 기존 데이터를 바탕으로 워드클라우드 재계산
+        window.addEventListener('resize', () => {
+          if (window.__latestResponsesData !== undefined) {
+            renderFromSnapshot(window.__latestResponsesData);
+          }
+        });
+      } catch (err) {
+        console.error('발표 화면 초기화 오류:', err);
+        invalidView.style.display = 'block';
+      }
+    }
+
+    // 스냅샷 데이터를 집계하고 화면에 렌더링
+    function renderFromSnapshot(data) {
+      window.__latestResponsesData = data;
+
+      let submissionCount = 0; // 제출 건수 (N)
+      let totalWordCount = 0;   // 총 단어 수 (M)
+
+      // 대소문자 구분 없이 합산하기 위한 맵: key = 소문자 단어, value = { text: 표시용 단어, count: 빈도 }
+      const freqMap = new Map();
+
+      if (data && typeof data === 'object') {
+        const entries = Object.values(data);
+        submissionCount = entries.length;
+
+        for (const item of entries) {
+          if (!item || !Array.isArray(item.words)) continue;
+
+          for (const rawWord of item.words) {
+            if (typeof rawWord !== 'string') continue;
+            const cleaned = rawWord.trim();
+            if (!cleaned) continue;
+
+            totalWordCount += 1;
+            const normalizedKey = cleaned.toLowerCase();
+
+            if (freqMap.has(normalizedKey)) {
+              const existing = freqMap.get(normalizedKey);
+              existing.count += 1;
+            } else {
+              freqMap.set(normalizedKey, {
+                text: cleaned,
+                count: 1
+              });
+            }
+          }
+        }
+      }
+
+      // 상단 현황 텍스트 갱신: '제출 N건 · 단어 M개'
+      statsDisplay.textContent = `제출 ${submissionCount}건 · 단어 ${totalWordCount}개`;
+
+      // 빈도 내림차순 정렬 (동점일 경우 글자순)
+      const sortedWords = Array.from(freqMap.values()).sort((a, b) => {
+        if (b.count !== a.count) return b.count - a.count;
+        return a.text.localeCompare(b.text, 'ko');
+      });
+
+      drawSpiralCloud(sortedWords);
+    }
+
+    // 빈도에 따라 16px ~ 92px 범위의 글자 크기 계산
+    function computeFontSize(count, minCount, maxCount) {
+      const MIN_SIZE = 16;
+      const MAX_SIZE = 92;
+
+      if (maxCount === minCount) {
+        // 모든 단어의 빈도가 같을 때는 중간 크기로 표시
+        return Math.min(MAX_SIZE, Math.max(MIN_SIZE, 34));
+      }
+
+      // 비율(0 ~ 1)을 계산해 16px ~ 92px 사이로 선형 보간
+      const ratio = (count - minCount) / (maxCount - minCount);
+      return Math.round(MIN_SIZE + ratio * (MAX_SIZE - MIN_SIZE));
+    }
+
+    // 두 사각형 영역이 겹치는지 검사 (여백 padding 포함)
+    function isOverlapping(a, b, padding = 6) {
+      return !(
+        a.right + padding <= b.left ||
+        a.left - padding >= b.right ||
+        a.bottom + padding <= b.top ||
+        a.top - padding >= b.bottom
+      );
+    }
+
+    // 나선형(spiral) 좌표 계산 및 겹침 방지 배치
+    function drawSpiralCloud(words) {
+      cloudEl.innerHTML = '';
+
+      if (!words.length) {
+        cloudEl.style.height = '460px';
+        cloudEl.innerHTML = `
+          <div class="cloud-empty">
+            아직 제출된 단어가 없습니다.<br>
+            학생들에게 4자리 코드를 안내해 주세요!
+          </div>
+        `;
+        return;
+      }
+
+      // 임시 높이 확보 후 컨테이너 폭 측정
+      cloudEl.style.height = '520px';
+      let cloudWidth = cloudEl.clientWidth || 800;
+      let cloudHeight = 520;
+
+      const minCount = words[words.length - 1].count;
+      const maxCount = words[0].count;
+
+      // 이미 배치된 단어들의 bounding box 저장 배열
+      const placedBoxes = [];
+      let maxBottomY = 0;
+
+      // 1단계: 각 단어 DOM 생성해 실제 크기(width, height) 측정
+      const elements = words.map((item, idx) => {
+        const fontSize = computeFontSize(item.count, minCount, maxCount);
+        const span = document.createElement('span');
+        span.className = 'cloud-word';
+        span.textContent = item.text;
+        span.style.fontSize = `${fontSize}px`;
+        span.style.color = WORD_COLORS[idx % WORD_COLORS.length];
+        span.title = `"${item.text}" (${item.count}회)`;
+        span.style.left = '0px';
+        span.style.top = '-9999px'; // 측정 전 화면 밖 임시 배치
+
+        cloudEl.appendChild(span);
+
+        const rect = span.getBoundingClientRect();
+        return {
+          el: span,
+          width: Math.ceil(rect.width),
+          height: Math.ceil(rect.height),
+          isTopWord: idx === 0
+        };
+      });
+
+      // 2단계: 가장 많이 언급된 단어부터 중앙에서 나선형으로 좌표 탐색
+      for (const wordObj of elements) {
+        const { el, width, height, isTopWord } = wordObj;
+
+        // 단어가 너무 길어 영역을 넘어가면 세로 높이를 넉넉히 확장
+        if (width + 40 > cloudWidth) {
+          cloudHeight = Math.max(cloudHeight, width + 160);
+          cloudEl.style.height = `${cloudHeight}px`;
+        }
+
+        const centerX = cloudWidth / 2;
+        const centerY = cloudHeight / 2;
+
+        let placed = false;
+        let angle = 0;
+        let radius = 0;
+        const angleStep = 0.25;
+        const radiusStep = 3.2;
+        const maxSteps = 4500;
+
+        for (let step = 0; step < maxSteps; step++) {
+          // 가장 빈도가 높은 첫 번째 단어는 정중앙에서 시작
+          const offsetX = isTopWord && step === 0 ? 0 : Math.cos(angle) * radius;
+          const offsetY = isTopWord && step === 0 ? 0 : Math.sin(angle) * radius * 0.75;
+
+          const left = centerX + offsetX - width / 2;
+          const top = centerY + offsetY - height / 2;
+          const right = left + width;
+          const bottom = top + height;
+
+          // 좌/우 경계 안에 들어오는지 확인 (단어가 컨테이너보다 넓지 않은 한)
+          const withinHorizontal =
+            width >= cloudWidth - 16 ? left >= 0 : (left >= 8 && right <= cloudWidth - 8);
+
+          if (withinHorizontal && top >= 8) {
+            const candidateBox = { left, top, right, bottom };
+            const collides = placedBoxes.some((box) => isOverlapping(candidateBox, box, 8));
+
+            if (!collides) {
+              el.style.left = `${Math.round(left)}px`;
+              el.style.top = `${Math.round(top)}px`;
+              placedBoxes.push(candidateBox);
+              if (bottom > maxBottomY) maxBottomY = bottom;
+              placed = true;
+              break;
+            }
+          }
+
+          // 아래쪽 경계에 가까워지면 세로 높이를 자동으로 늘려 계속 빈자리를 찾음
+          if (bottom > cloudHeight - 40) {
+            cloudHeight += 140;
+            cloudEl.style.height = `${cloudHeight}px`;
+          }
+
+          angle += angleStep;
+          radius += radiusStep * (angleStep / (Math.PI * 2));
+        }
+
+        // 극단적인 경우에도 화면 밖으로 사라지지 않도록 하단에 안전 배치
+        if (!placed) {
+          const fallbackTop = Math.max(16, maxBottomY + 14);
+          const fallbackLeft = Math.max(8, Math.round((cloudWidth - width) / 2));
+          cloudHeight = Math.max(cloudHeight, fallbackTop + height + 36);
+          cloudEl.style.height = `${cloudHeight}px`;
+
+          el.style.left = `${fallbackLeft}px`;
+          el.style.top = `${fallbackTop}px`;
+          placedBoxes.push({
+            left: fallbackLeft,
+            top: fallbackTop,
+            right: fallbackLeft + width,
+            bottom: fallbackTop + height
+          });
+          if (fallbackTop + height > maxBottomY) {
+            maxBottomY = fallbackTop + height;
+          }
+        }
+      }
+
+      // 최종 세로 높이를 실제 단어 영역에 맞춰 깔끔하게 조정 (최소 460px)
+      const finalHeight = Math.max(460, Math.ceil(maxBottomY + 36));
+      cloudEl.style.height = `${finalHeight}px`;
+    }
+
+    // '초기화' 버튼: 확인 후 rooms/{코드}/responses 삭제
+    async function resetResponses() {
+      const confirmed = window.confirm(
+        `세션 [${roomCode}]의 모든 제출 응답과 단어를 초기화하시겠습니까?\n이 작업은 되돌릴 수 없습니다.`
+      );
+      if (!confirmed) return;
+
+      const resetBtn = document.getElementById('reset-btn');
+      resetBtn.disabled = true;
+
+      try {
+        await db.ref(`rooms/${roomCode}/responses`).remove();
+      } catch (err) {
+        console.error('초기화 오류:', err);
+        alert('초기화 중 오류가 발생했습니다. 다시 시도해 주세요.');
+      } finally {
+        resetBtn.disabled = false;
+      }
+    }
+
+    // 날짜시간 문자열 생성 (예: 20261203-111005)
+    function getTimestampString() {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const yyyy = now.getFullYear();
+      const mm = pad(now.getMonth() + 1);
+      const dd = pad(now.getDate());
+      const hh = pad(now.getHours());
+      const min = pad(now.getMinutes());
+      const ss = pad(now.getSeconds());
+      return `${yyyy}${mm}${dd}-${hh}${min}${ss}`;
+    }
+
+    // '이미지 저장' 버튼: 상단 툴바 숨긴 뒤 html2canvas로 캡처 및 PNG 저장
+    async function saveAsImage() {
+      const saveBtn = document.getElementById('save-img-btn');
+      saveBtn.disabled = true;
+
+      // 캡처 전 상단 버튼 툴바 숨김
+      const prevDisplay = toolbarEl.style.display;
+      toolbarEl.style.display = 'none';
+
+      try {
+        const canvas = await html2canvas(captureTarget, {
+          backgroundColor: '#0f172a',
+          scale: 2, // 고해상도 저장
+          useCORS: true
+        });
+
+        const link = document.createElement('a');
+        link.download = `wordcloud-${roomCode}-${getTimestampString()}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+      } catch (err) {
+        console.error('이미지 저장 오류:', err);
+        alert('이미지 저장 중 오류가 발생했습니다.');
+      } finally {
+        // 캡처 완료 후 툴바 다시 표시
+        toolbarEl.style.display = prevDisplay || 'flex';
+        saveBtn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>

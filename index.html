@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <!-- 모바일 기기에서도 화면 비율이 깨지지 않도록 설정합니다 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>실시간 워드클라우드 - 강사 홈</title>
+  
+  <!-- 공통 디자인 파일(style.css)을 불러옵니다 -->
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- 화면 정중앙에 배치될 어두운 회색 카드 영역 -->
+  <main class="container">
+    <div class="card text-center">
+      <h1>실시간 워드클라우드</h1>
+      <p class="subtitle">새로운 세션을 만들어 학생들의 의견을 실시간으로 모아보세요.</p>
+      
+      <!-- 버튼 클릭 시 createRoom() 함수가 실행됩니다 -->
+      <button id="create-btn" class="btn btn-primary" onclick="createRoom()">
+        새 세션 만들기
+      </button>
+
+      <!-- 방 생성 중이거나 오류 발생 시 안내 메시지가 표시되는 곳 -->
+      <p id="status-msg" class="status-text"></p>
+    </div>
+  </main>
+
+  <!-- ==========================================
+       Firebase SDK 불러오기 (순서가 매우 중요합니다!)
+       1. 기본 앱(app) -> 2. 데이터베이스(database) -> 3. 내 설정 파일(firebase-config.js)
+       ========================================== -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="firebase-config.js"></script>
+
+  <!-- 이 페이지에서만 작동하는 자바스크립트 코드 -->
+  <script>
+    // 1000 ~ 9999 사이의 무작위 4자리 숫자를 만드는 함수
+    function generateRandomCode() {
+      return Math.floor(1000 + Math.random() * 9000).toString();
+    }
+
+    // '새 세션 만들기' 버튼을 눌렀을 때 실행되는 비동기(async) 함수
+    // DB와 통신할 때는 시간이 조금 걸리므로 async / await 문법을 사용합니다.
+    async function createRoom() {
+      const btn = document.getElementById('create-btn');
+      const statusMsg = document.getElementById('status-msg');
+
+      // 중복 클릭 방지를 위해 버튼을 비활성화하고 안내 문구를 띄웁니다.
+      btn.disabled = true;
+      btn.textContent = '세션 생성 중...';
+      statusMsg.textContent = '';
+
+      try {
+        let code = '';
+        let isUnique = false;
+
+        // DB에 이미 사용 중인 코드가 아닌지 확인하며 고유한 코드를 찾습니다.
+        while (!isUnique) {
+          code = generateRandomCode();
+          // db.ref('rooms/' + code)는 DB의 특정 경로를 가리킵니다.
+          // .once('value')는 해당 경로의 데이터를 한 번 읽어옵니다.
+          const snapshot = await db.ref('rooms/' + code).once('value');
+          
+          // snapshot.exists()가 false라면 아직 아무도 쓰지 않은 새 코드입니다.
+          if (!snapshot.exists()) {
+            isUnique = true;
+          }
+        }
+
+        // 찾은 4자리 코드 경로에 생성 시간(서버 기준 타임스탬프)을 저장합니다.
+        await db.ref('rooms/' + code).set({
+          createdAt: firebase.database.ServerValue.TIMESTAMP
+        });
+
+        // 저장이 완료되면 생성된 코드를 주소창 파라미터(?code=1234)에 달아서 발표 화면으로 이동합니다.
+        window.location.href = `present.html?code=${code}`;
+
+      } catch (error) {
+        // 설정값이 비어있거나 인터넷/DB 권한 문제가 있을 때 에러를 보여줍니다.
+        console.error('세션 생성 오류:', error);
+        statusMsg.textContent = '오류가 발생했습니다. firebase-config.js 설정과 DB 규칙을 확인해주세요.';
+        btn.disabled = false;
+        btn.textContent = '새 세션 만들기';
+      }
+    }
+  </script>
+</body>
+</html>
